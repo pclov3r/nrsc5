@@ -13,6 +13,7 @@
  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
 
+#include <math.h>
 #include <string.h>
 
 #include "conv.h"
@@ -22,6 +23,8 @@
 #include "private.h"
 
 #define PM_V_SIZE 20
+#define PIDS_PARTNER_MIN_CORR 0.10f  // minimum similarity to combine a past frame
+#define PIDS_CODEWORD_MIN_CORR 0.25f // minimum agreement with the re-encoded frame
 
 /* 1012s.pdf figure 10-4 */
 static const int bl_delay[] = { 2, 1, 5 };
@@ -43,6 +46,8 @@ static const struct lte_conv_code conv_code_k7 = {
     .gen = { 0133, 0171, 0165 },
     .term = CONV_TERM_TAIL_BITING,
 };
+
+static const uint8_t puncture_2_5[6] = { 1, 1, 1, 1, 1, 0 };
 
 static const struct lte_conv_code conv_code_e1 = {
     .n = 3,
@@ -260,8 +265,8 @@ static int bit_errors(int8_t *coded, uint8_t *decoded, const unsigned int k, uns
 
 static int bit_errors_2_5_fm(int8_t *coded, uint8_t *decoded, const int len)
 {
-    const uint8_t puncture[] = {1, 1, 1, 1, 1, 0};
-    return bit_errors(coded, decoded, conv_code_k7.k, len, conv_code_k7.gen, puncture, 6);
+    return bit_errors(coded, decoded, conv_code_k7.k, len, conv_code_k7.gen,
+                      puncture_2_5, (int) sizeof(puncture_2_5));
 }
 
 static int bit_errors_e1(int8_t *coded, uint8_t *decoded, const int len)
@@ -460,6 +465,146 @@ void decode_process_p1(decode_t *st)
     frame_push(&st->input->frame, st->scrambler_p1, P1_FRAME_LEN_FM, P1_LOGICAL_CHANNEL);
 }
 
+// Record a decoded PIDS content. Returns whether it has been seen before.
+static int pids_seen(decode_t *st, uint64_t content)
+{
+    for (unsigned int i = 0; i < st->pids_seen.len; i++)
+    {
+        if (st->pids_seen.content[i] == content)
+            return 1;
+    }
+
+    st->pids_seen.content[st->pids_seen.next] = content;
+    st->pids_seen.next = (st->pids_seen.next + 1) % PIDS_SEEN;
+    if (st->pids_seen.len < PIDS_SEEN)
+        st->pids_seen.len++;
+    return 0;
+}
+
+// Correlation of soft with the re-encoded codeword of raw_bits (-1..1),
+// so a faded or noise block cannot pass by riding on stronger past frames.
+static float pids_codeword_corr(const int8_t *soft, const uint8_t *raw_bits)
+{
+    const int k = conv_code_k7.k;
+    const int punc_len = (int) sizeof(puncture_2_5);
+    uint16_t r = 0;
+    float dot = 0, energy = 0;
+
+    for (int i = 0; i < k - 1; i++)
+        r = (r >> 1) | (raw_bits[PIDS_FRAME_LEN - (k - 1) + i] << (k - 1));
+
+    for (int i = 0, j = 0; i < PIDS_FRAME_LEN; i++, j += conv_code_k7.n)
+    {
+        r = (r >> 1) | (raw_bits[i] << (k - 1));
+        for (int g = 0; g < conv_code_k7.n; g++)
+        {
+            if (puncture_2_5[(j + g) % punc_len])
+            {
+                float s = (float) soft[j + g];
+                dot += __builtin_parity(r & conv_code_k7.gen[g]) ? s : -s;
+                energy += s * s;
+            }
+        }
+    }
+    return (energy > 0.0f) ? dot / sqrtf((float) PIDS_FRAME_LEN_ENCODED_FM * energy) : 0.0f;
+}
+
+// Combine a failed PIDS frame with the recent frames that correlate best
+// with it and try decoding again.
+static int pids_combine(decode_t *st, uint8_t *bits, uint64_t *content)
+{
+    // Partners, as ranges of ranks: the best, the second best, then the best
+    // 2, 3, 4, 6 and 8
+    static const unsigned int tries[][2] = {
+        { 0, 1 }, { 1, 1 }, { 0, 2 }, { 0, 3 }, { 0, 4 }, { 0, 6 }, { 0, 8 }
+    };
+    const int8_t *cur = st->viterbi_pids;
+    unsigned int ranked[PIDS_HISTORY], n = 0;
+    float corr[PIDS_HISTORY];
+    float cur_e = 0;
+
+    for (int i = 0; i < PIDS_VITERBI_LEN; i++)
+        cur_e += (float) cur[i] * cur[i];
+    if (cur_e <= 0.0f)
+        return 0;
+
+    for (unsigned int h = 0; h < st->pids_history.len; h++)
+    {
+        const int8_t *old = st->pids_history.frames[h];
+        float dot = 0, old_e = 0;
+
+        for (int i = 0; i < PIDS_VITERBI_LEN; i++)
+        {
+            dot += (float) cur[i] * old[i];
+            old_e += (float) old[i] * old[i];
+        }
+        if (dot <= 0.0f)
+            continue;
+
+        float c = dot / sqrtf(cur_e * old_e);
+        if (c < PIDS_PARTNER_MIN_CORR)
+            continue;
+
+        unsigned int j = n++;
+        for (; j > 0 && corr[j - 1] < c; j--)
+        {
+            corr[j] = corr[j - 1];
+            ranked[j] = ranked[j - 1];
+        }
+        corr[j] = c;
+        ranked[j] = h;
+    }
+
+    for (unsigned int t = 0; t < sizeof(tries) / sizeof(tries[0]); t++)
+    {
+        const unsigned int first = tries[t][0], count = tries[t][1];
+        int sum[PIDS_VITERBI_LEN];
+        int8_t avg[PIDS_VITERBI_LEN];
+        uint8_t raw[PIDS_FRAME_LEN];
+        int max_abs = 0;
+
+        if (first + count > n)
+            continue;
+        for (int i = 0; i < PIDS_VITERBI_LEN; i++)
+        {
+            int s = cur[i];
+            for (unsigned int r = first; r < first + count; r++)
+                s += st->pids_history.frames[ranked[r]][i];
+            sum[i] = s;
+            if (abs(s) > max_abs)
+                max_abs = abs(s);
+        }
+        float scale = (max_abs > INT8_MAX) ? (float) INT8_MAX / (float) max_abs : 1.0f;
+        for (int i = 0; i < PIDS_VITERBI_LEN; i++)
+            avg[i] = (int8_t) lrintf((float) sum[i] * scale);
+
+        nrsc5_conv_decode_pids(avg, raw);
+        memcpy(bits, raw, PIDS_FRAME_LEN);
+        descramble(bits, PIDS_FRAME_LEN);
+        if (pids_frame_check(bits, content) && pids_codeword_corr(cur, raw) >= PIDS_CODEWORD_MIN_CORR)
+            return 1;
+    }
+    return 0;
+}
+
+static int pids_frame_ok(decode_t *st, uint8_t *bits)
+{
+    uint64_t content;
+
+    if (pids_frame_check(bits, &content))
+    {
+        pids_seen(st, content);
+        return 1;
+    }
+
+    if (!pids_combine(st, bits, &content))
+        return 0;
+
+    // A wrong combination that passes the CRC is random and will not recur,
+    // so a recovered frame is only used once its content has been seen before.
+    return pids_seen(st, content);
+}
+
 void decode_process_pids(decode_t *st, const unsigned int bc)
 {
     const int J = 20, B = 16, C = 36;
@@ -468,7 +613,13 @@ void decode_process_pids(decode_t *st, const unsigned int bc)
 
     nrsc5_conv_decode_pids(st->viterbi_pids, st->scrambler_pids);
     descramble(st->scrambler_pids, PIDS_FRAME_LEN);
-    pids_frame_push(&st->pids, st->scrambler_pids);
+    if (pids_frame_ok(st, st->scrambler_pids))
+        pids_frame_push(&st->pids, st->scrambler_pids);
+
+    memcpy(st->pids_history.frames[st->pids_history.next], st->viterbi_pids, PIDS_VITERBI_LEN);
+    st->pids_history.next = (st->pids_history.next + 1) % PIDS_HISTORY;
+    if (st->pids_history.len < PIDS_HISTORY)
+        st->pids_history.len++;
 }
 
 void decode_process_pids_am(decode_t *st, const uint8_t* sbit)
@@ -570,10 +721,19 @@ void decode_reset(decode_t *st)
     interleaver_iv_reset(&st->interleaver_px1);
     interleaver_iv_reset(&st->interleaver_px2);
     pids_init(&st->pids, st->input);
+    st->pids_history.len = 0;
+    st->pids_history.next = 0;
+}
+
+void decode_clear_pids_seen(decode_t *st)
+{
+    st->pids_seen.len = 0;
+    st->pids_seen.next = 0;
 }
 
 void decode_init(decode_t *st, input_t *input)
 {
     st->input = input;
+    decode_clear_pids_seen(st);
     decode_reset(st);
 }

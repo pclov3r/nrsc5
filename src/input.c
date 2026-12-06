@@ -152,6 +152,7 @@ void input_reset(input_t *st)
     for (int i = 0; i < AM_DECIM_STAGES; i++)
         firdecim_cf32_reset(st->decim[i]);
     acquire_reset(&st->acq);
+    decode_clear_pids_seen(&st->decode);
     decode_reset(&st->decode);
     frame_reset(&st->frame);
     sync_reset(&st->sync);

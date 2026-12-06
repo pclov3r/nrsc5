@@ -96,4 +96,5 @@ typedef struct
 } pids_t;
 
 void pids_frame_push(pids_t *st, const uint8_t *bits);
+int pids_frame_check(const uint8_t *bits, uint64_t *content);
 void pids_init(pids_t *st, struct input_t *input);

@@ -23,6 +23,7 @@
 #define ALERT_TIMEOUT_LIMIT 16
 #define PIDS_TYPE_SIS 0
 #define PIDS_TYPE_LLDS 1
+#define PIDS_CONTENT_BITS 64 // payload bits before the 4 ALFN bits and 12-bit CRC
 
 #define SIS_MSG_ID_STATION_ID 0
 #define SIS_MSG_ID_STATION_NAME_SHORT 1
@@ -1029,15 +1030,33 @@ static void sis_decode(pids_t *st, const uint8_t *bits)
         report(st);
 }
 
+static void unpack_pids(const uint8_t *bits, uint8_t *pids)
+{
+    for (int i = 0; i < PIDS_FRAME_LEN; i++)
+        pids[i] = bits[((i >> 3) << 3) + 7 - (i & 7)];
+}
+
+// Check the CRC of a PIDS frame and return its 64-bit content (without ALFN/CRC).
+int pids_frame_check(const uint8_t *bits, uint64_t *content)
+{
+    uint8_t pids[PIDS_FRAME_LEN];
+
+    unpack_pids(bits, pids);
+    if (!check_crc12(pids))
+        return 0;
+
+    uint64_t c = 0;
+    for (int i = 0; i < PIDS_CONTENT_BITS; i++)
+        c = (c << 1) | pids[i];
+    *content = c;
+    return 1;
+}
+
 void pids_frame_push(pids_t *st, const uint8_t *bits)
 {
     uint8_t pids[PIDS_FRAME_LEN];
 
-    for (int i = 0; i < PIDS_FRAME_LEN; i++)
-    {
-        pids[i] = bits[((i>>3)<<3) + 7 - (i & 7)];
-    }
-
+    unpack_pids(bits, pids);
     if (check_crc12(pids))
     {
         const int type = pids[0];

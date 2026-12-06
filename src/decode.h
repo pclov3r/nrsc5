@@ -5,6 +5,9 @@
 #include "pids.h"
 
 #define DIVERSITY_DELAY_AM (18000 * 3)
+#define PIDS_VITERBI_LEN (PIDS_FRAME_LEN * 3)
+#define PIDS_HISTORY 64 // recent FM PIDS frames kept for combining (about 6 s)
+#define PIDS_SEEN 64    // recent PIDS contents kept to confirm recovered frames
 
 typedef struct
 {
@@ -59,6 +62,18 @@ typedef struct
     uint8_t scrambler_p3_am[P3_FRAME_LEN_MA3];
 
     pids_t pids;
+    struct
+    {
+        int8_t frames[PIDS_HISTORY][PIDS_VITERBI_LEN];
+        unsigned int len;
+        unsigned int next;
+    } pids_history;
+    struct
+    {
+        uint64_t content[PIDS_SEEN];
+        unsigned int len;
+        unsigned int next;
+    } pids_seen;
 } decode_t;
 
 void decode_process_p1(decode_t *st);
@@ -76,4 +91,5 @@ void decode_push_pl_pu_s_t(decode_t *st,
     unsigned int bc);
 
 void decode_reset(decode_t *st);
+void decode_clear_pids_seen(decode_t *st);
 void decode_init(decode_t *st, struct input_t *input);
