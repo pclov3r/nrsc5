@@ -1,6 +1,11 @@
 #pragma once
 
-#cmakedefine USE_FAAD2
+#cmakedefine AUDIO_DECODER_FAAD2
+#cmakedefine AUDIO_DECODER_FDK_AAC
+
+#if defined(AUDIO_DECODER_FAAD2) || defined(AUDIO_DECODER_FDK_AAC)
+#define HAVE_AUDIO_DECODER
+#endif
 
 #cmakedefine HAVE_STRNDUP
 #cmakedefine HAVE_CMPLXF

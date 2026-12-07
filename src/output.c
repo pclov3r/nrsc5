@@ -112,7 +112,7 @@ void output_advance(output_t *st)
         for (frame = 0; frame < audio_frames; frame++)
         {
             packet_t* pkt = &elastic->packets[elastic->audio_offset];
-#ifdef USE_FAAD2
+#ifdef HAVE_AUDIO_DECODER
             int produced_audio = 0;
             unsigned int flags = NRSC5_AUDIO_FLAGS_NONE;
 #endif
@@ -124,46 +124,78 @@ void output_advance(output_t *st)
 
             if (is_complete_pkt(pkt) && is_crc_ok(pkt))
             {
-#ifdef USE_FAAD2
-                void *buffer;
-                NeAACDecFrameInfo info;
-
-                if (!st->aacdec[program])
+#ifdef HAVE_AUDIO_DECODER
+                uint8_t aac[HDC_MAX_AAC_BYTES];
+                int is_stereo = 0;
+                hdc_ps_t ps;
+                int aac_len = hdc_to_aac(&st->hdc[program], pkt->data, pkt->size,
+                                         aac, sizeof(aac), &is_stereo, &ps);
+                if (aac_len < 0)
                 {
-                    NeAACDecInitHDC(&st->aacdec[program]);
-                }
-
-                buffer = NeAACDecDecode(st->aacdec[program], &info, pkt->data, pkt->size);
-                if (info.error > 0)
-                {
-                    log_warn("Decode error: %s", NeAACDecGetErrorMessage(info.error));
+                    log_warn("Decode error: %s", hdc_strerror(aac_len));
                     flags |= NRSC5_AUDIO_FLAGS_DECODING_ERROR;
                 }
-
-                if (info.error == 0 && info.samples > 0)
+                else
                 {
-                    nrsc5_report_audio(st->radio, program, buffer, info.samples, flags);
-                    produced_audio = 1;
+                    if (is_stereo && st->drm_ps[program])
+                    {
+                        drm_ps_close(st->drm_ps[program]);
+                        st->drm_ps[program] = NULL;
+                    }
+                    if (!st->aacdec[program])
+                        st->aacdec[program] = aac_dec_open();
+
+                    if (!st->aacdec[program])
+                    {
+                        log_warn("Decode error: AAC decoder init failed");
+                        flags |= NRSC5_AUDIO_FLAGS_DECODING_ERROR;
+                    }
+                    else
+                    {
+                        const char *err_msg = NULL;
+                        int samples = aac_dec_decode(st->aacdec[program], is_stereo,
+                                                     aac, (size_t)aac_len,
+                                                     st->pcm, &err_msg);
+                        if (err_msg)
+                        {
+                            log_warn("Decode error: %s", err_msg);
+                            flags |= NRSC5_AUDIO_FLAGS_DECODING_ERROR;
+                            aac_dec_close(st->aacdec[program]);
+                            st->aacdec[program] = NULL;
+                            drm_ps_close(st->drm_ps[program]);
+                            st->drm_ps[program] = NULL;
+                            hdc_init(&st->hdc[program]);
+                        }
+                        else if (samples > 0)
+                        {
+                            if (!is_stereo && ps.present && !st->drm_ps[program])
+                                st->drm_ps[program] = drm_ps_open();
+                            if (st->drm_ps[program])
+                                samples = drm_ps_apply(st->drm_ps[program], &ps, st->pcm);
+                            if (samples > 0)
+                            {
+                                nrsc5_report_audio(st->radio, program, st->pcm, (size_t)samples, flags);
+                                produced_audio = 1;
+                            }
+                        }
+                    }
                 }
 #endif
             }
             else
             {
-#ifdef USE_FAAD2
-                // Reset decoder. Missing packets.
-                if (st->aacdec[program])
-                {
-                    NeAACDecClose(st->aacdec[program]);
-                    st->aacdec[program] = NULL;
-                }                
+#ifdef HAVE_AUDIO_DECODER
+                flags |= NRSC5_AUDIO_FLAGS_UNAVAILABLE;
 #endif
             }
 
             pkt_reset(pkt);
 
-#ifdef USE_FAAD2
+#ifdef HAVE_AUDIO_DECODER
             if (!produced_audio)
             {
+                if (flags & (NRSC5_AUDIO_FLAGS_UNAVAILABLE | NRSC5_AUDIO_FLAGS_DECODING_ERROR))
+                    hdc_reset_ps(&st->hdc[program]);
                 flags |= NRSC5_AUDIO_FLAGS_UNAVAILABLE;
                 nrsc5_report_audio(st->radio, program, st->silence, NRSC5_AUDIO_FRAME_SAMPLES * 2, flags);
             }
@@ -226,10 +258,14 @@ void output_reset(output_t *st)
             }
             st->elastic[i][j].audio_offset = -1;
         }
-#ifdef USE_FAAD2
+#ifdef HAVE_AUDIO_DECODER
         if (st->aacdec[i])
-            NeAACDecClose(st->aacdec[i]);
+            aac_dec_close(st->aacdec[i]);
         st->aacdec[i] = NULL;
+        if (st->drm_ps[i])
+            drm_ps_close(st->drm_ps[i]);
+        st->drm_ps[i] = NULL;
+        hdc_init(&st->hdc[i]);
 #endif
     }
 
@@ -239,9 +275,12 @@ void output_reset(output_t *st)
 void output_init(output_t *st, nrsc5_t *radio)
 {
     st->radio = radio;
-#ifdef USE_FAAD2
+#ifdef HAVE_AUDIO_DECODER
     for (int i = 0; i < MAX_PROGRAMS; i++)
+    {
         st->aacdec[i] = NULL;
+        st->drm_ps[i] = NULL;
+    }
     memset(st->silence, 0, sizeof(st->silence));
 #endif
 

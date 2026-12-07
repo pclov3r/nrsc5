@@ -13,7 +13,11 @@
  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
 
+#include "config.h"
+
+#ifdef HAVE_AUDIO_DECODER
 #include <ao/ao.h>
+#endif
 #include <getopt.h>
 #include <math.h>
 #include <nrsc5.h>
@@ -21,6 +25,7 @@
 #include <unistd.h>
 
 #include <assert.h>
+#include <errno.h>
 #include <limits.h>
 #include <stdio.h>
 #include <string.h>
@@ -46,11 +51,13 @@
 #define FILE_BUFFER_LENGTH 32768
 #define STDIN_POLL_RATE_MS 100
 
+#ifdef HAVE_AUDIO_DECODER
 typedef struct buffer_t {
     struct buffer_t *next;
     // The samples are signed 16-bit integers, but ao_play requires a char buffer.
     char data[AUDIO_DATA_LENGTH];
 } audio_buffer_t;
+#endif
 
 enum iq_format {
     IQ_FORMAT_NONE,
@@ -69,13 +76,17 @@ typedef struct {
     int ppm_error;
     char *input_name;
     char *rtltcp_host;
+#ifdef HAVE_AUDIO_DECODER
     ao_device *dev;
+#endif
     FILE *hdc_file;
     FILE *iq_file;
     char *aas_files_path;
     enum iq_format iq_input_format;
 
+#ifdef HAVE_AUDIO_DECODER
     audio_buffer_t *head, *tail, *free;
+#endif
     pthread_mutex_t mutex;
     pthread_cond_t cond;
 
@@ -87,6 +98,7 @@ typedef struct {
     int done;
 } state_t;
 
+#ifdef HAVE_AUDIO_DECODER
 static ao_sample_format sample_format = {
     16,
     NRSC5_SAMPLE_RATE_AUDIO,
@@ -166,9 +178,11 @@ static void push_audio_buffer(state_t *st, unsigned int program, const int16_t *
 unlock:
     pthread_mutex_unlock(&st->mutex);
 }
+#endif
 
 static void init_audio_buffers(state_t *st)
 {
+#ifdef HAVE_AUDIO_DECODER
     st->head = NULL;
     st->tail = NULL;
     st->free = NULL;
@@ -179,6 +193,7 @@ static void init_audio_buffers(state_t *st)
         b->next = st->free;
         st->free = b;
     }
+#endif
 
     pthread_cond_init(&st->cond, NULL);
     pthread_mutex_init(&st->mutex, NULL);
@@ -299,6 +314,7 @@ static void change_program(state_t *st, unsigned int program)
 {
     pthread_mutex_lock(&st->mutex);
 
+#ifdef HAVE_AUDIO_DECODER
     // reset audio buffers
     if (st->tail)
     {
@@ -306,6 +322,7 @@ static void change_program(state_t *st, unsigned int program)
         st->free = st->head;
         st->head = st->tail = NULL;
     }
+#endif
     // update current program
     st->program = program;
 
@@ -370,7 +387,9 @@ static void callback(const nrsc5_event_t *evt, void *opaque)
         }
         break;
     case NRSC5_EVENT_AUDIO:
+#ifdef HAVE_AUDIO_DECODER
         push_audio_buffer(st, evt->audio.program, evt->audio.data, evt->audio.count, evt->audio.flags);
+#endif
         break;
     case NRSC5_EVENT_SYNC:
         log_info("Synchronized");
@@ -651,6 +670,7 @@ static int connect_tcp(char *host, const char *default_port)
     return s;
 }
 
+#ifdef HAVE_AUDIO_DECODER
 static void *audio_main(void *arg)
 {
     state_t *st = arg;
@@ -689,6 +709,7 @@ static void *audio_main(void *arg)
 
     return NULL;
 }
+#endif
 
 static void on_key_press(state_t *st, char ch)
 {
@@ -960,6 +981,7 @@ static int parse_args(state_t *st, int argc, char *argv[])
         return -1;
     }
 
+#ifdef HAVE_AUDIO_DECODER
     if (audio_name)
         st->dev = open_ao_file(audio_name, audio_type);
     else
@@ -970,6 +992,14 @@ static int parse_args(state_t *st, int argc, char *argv[])
         log_fatal("Unable to open audio device.");
         return 1;
     }
+#else
+    (void)audio_type;
+    if (audio_name)
+    {
+        log_fatal("Audio output is disabled (built with AUDIO_DECODER=none).");
+        return 1;
+    }
+#endif
 
     if (output_name)
     {
@@ -1011,6 +1041,7 @@ static void log_lock(void *udata, int lock)
 
 static void cleanup(state_t *st)
 {
+#ifdef HAVE_AUDIO_DECODER
     reset_audio_buffers(st);
     while (st->free)
     {
@@ -1018,6 +1049,7 @@ static void cleanup(state_t *st)
         st->free = b->next;
         free(b);
     }
+#endif
 
     if (st->hdc_file)
         fclose(st->hdc_file);
@@ -1027,14 +1059,18 @@ static void cleanup(state_t *st)
     free(st->input_name);
     free(st->aas_files_path);
 
+#ifdef HAVE_AUDIO_DECODER
     if (st->dev)
         ao_close(st->dev);
+#endif
 }
 
 int main(int argc, char *argv[])
 {
     pthread_mutex_t log_mutex;
+#ifdef HAVE_AUDIO_DECODER
     pthread_t audio_thread;
+#endif
     pthread_t input_thread;
     nrsc5_t *radio = NULL;
     state_t *st = calloc(1, sizeof(state_t));
@@ -1044,7 +1080,9 @@ int main(int argc, char *argv[])
     log_set_lock(log_lock);
     log_set_udata(&log_mutex);
 
+#ifdef HAVE_AUDIO_DECODER
     ao_initialize();
+#endif
     init_audio_buffers(st);
     if (parse_args(st, argc, argv) != 0)
         return 0;
@@ -1120,7 +1158,9 @@ int main(int argc, char *argv[])
     nrsc5_set_callback(radio, callback, st);
     nrsc5_start(radio);
 
+#ifdef HAVE_AUDIO_DECODER
     pthread_create(&audio_thread, NULL, audio_main, st);
+#endif
     pthread_create(&input_thread, NULL, input_main, st);
 
     if (st->input_name)
@@ -1154,8 +1194,19 @@ int main(int argc, char *argv[])
             }
         }
     }
+#ifndef HAVE_AUDIO_DECODER
+    else
+    {
+        pthread_mutex_lock(&st->mutex);
+        while (!st->done)
+            pthread_cond_wait(&st->cond, &st->mutex);
+        pthread_mutex_unlock(&st->mutex);
+    }
+#endif
 
+#ifdef HAVE_AUDIO_DECODER
     pthread_join(audio_thread, NULL);
+#endif
     pthread_join(input_thread, NULL);
 
     nrsc5_stop(radio);
@@ -1169,6 +1220,8 @@ int main(int argc, char *argv[])
 
     cleanup(st);
     free(st);
+#ifdef HAVE_AUDIO_DECODER
     ao_shutdown();
+#endif
     return 0;
 }

@@ -3,7 +3,7 @@
 set -e
 
 pacman -Su
-pacman -S --needed autoconf automake git gzip make ${MINGW_PACKAGE_PREFIX}-gcc ${MINGW_PACKAGE_PREFIX}-cmake ${MINGW_PACKAGE_PREFIX}-libtool patch tar xz
+pacman -S --needed autoconf automake git gzip make ${MINGW_PACKAGE_PREFIX}-gcc ${MINGW_PACKAGE_PREFIX}-cmake ${MINGW_PACKAGE_PREFIX}-libtool tar xz
 
 cd ~
 if [ ! -d nrsc5 ]; then
@@ -21,6 +21,8 @@ cmake -G "MSYS Makefiles" \
     -D USE_SYSTEM_RTLSDR=OFF \
     -D USE_SYSTEM_LIBAO=OFF \
     -D USE_SYSTEM_FFTW=OFF \
+    -D USE_SYSTEM_FAAD2=OFF \
+    -D USE_SYSTEM_FDK_AAC=OFF \
     -D USE_SSE=ON \
     -D CMAKE_INSTALL_PREFIX=${MINGW_PREFIX} \
     ..

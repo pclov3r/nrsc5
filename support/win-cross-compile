@@ -26,12 +26,15 @@ cd ${prefix}
 cmake \
     -D CMAKE_SYSTEM_NAME=Windows \
     -D CMAKE_C_COMPILER=${host}-gcc \
+    -D CMAKE_CXX_COMPILER=${host}-g++ \
     -D CMAKE_INSTALL_PREFIX=${prefix} \
     -D USE_STATIC=ON \
     -D USE_SYSTEM_LIBUSB=OFF \
     -D USE_SYSTEM_RTLSDR=OFF \
     -D USE_SYSTEM_LIBAO=OFF \
     -D USE_SYSTEM_FFTW=OFF \
+    -D USE_SYSTEM_FAAD2=OFF \
+    -D USE_SYSTEM_FDK_AAC=OFF \
     ${CMAKE_ARGS} \
     ..
 

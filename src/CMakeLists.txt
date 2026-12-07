@@ -16,8 +16,10 @@ if (USE_STATIC)
 endif()
 
 configure_file (config.h.in config.h)
+if (AUDIO_DEC_INCLUDE_DIRS)
+    include_directories (SYSTEM ${AUDIO_DEC_INCLUDE_DIRS})
+endif ()
 include_directories (
-    ${FAAD2_INCLUDE_DIRS}
     ${AO_INCLUDE_DIRS}
     ${RTL_SDR_INCLUDE_DIRS}
     ${FFTW3F_INCLUDE_DIRS}
@@ -25,7 +27,6 @@ include_directories (
     "${CMAKE_SOURCE_DIR}/include"
 )
 link_directories (
-    ${FAAD2_LIBRARY_DIRS}
     ${AO_LIBRARY_DIRS}
     ${RTL_SDR_LIBRARY_DIRS}
     ${FFTW3F_LIBRARY_DIRS}
@@ -56,9 +57,17 @@ set (LIBRARY_FILES
     strndup.c
 )
 
+if (AUDIO_DECODER_FAAD2 OR AUDIO_DECODER_FDK_AAC)
+    list (APPEND LIBRARY_FILES
+        aac_dec.c
+        drm_ps.c
+        hdc.c
+    )
+endif ()
+
 set (
     LibraryDependencies
-    ${FAAD2_LIBRARIES}
+    ${AUDIO_DEC_LIBRARIES}
     ${FFTW3F_LIBRARIES}
     ${RTL_SDR_LIBRARIES}
     ${THREAD_LIBRARY}

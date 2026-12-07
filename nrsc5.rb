@@ -11,6 +11,7 @@ class Nrsc5 < Formula
   depends_on "librtlsdr"
   depends_on "libao"
   depends_on "fftw"
+  depends_on "faad2"
 
   def install
     mkdir "build" do

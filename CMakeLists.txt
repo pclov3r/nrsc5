@@ -10,17 +10,20 @@ execute_process (COMMAND ${CMAKE_C_COMPILER} -dumpmachine OUTPUT_VARIABLE HOST_T
 
 option (USE_NEON "Use NEON instructions")
 option (USE_SSE "Use SSE3 instructions")
-option (USE_FAAD2 "AAC decoding with FAAD2" ON)
 option (USE_STATIC "Link with static libraries")
 option (USE_SYSTEM_FFTW "Use system provided fftw" ON)
 option (USE_SYSTEM_RTLSDR "Use system provided rtl-sdr" ON)
 option (USE_SYSTEM_LIBUSB "Use system provided libusb" ON)
 option (USE_SYSTEM_LIBAO "Use system provided libao" ON)
-option (INSTALLED_FAAD_IS_PATCHED "Use patched system-provided FAAD2" OFF)
+option (USE_SYSTEM_FAAD2 "Use system provided faad2" ON)
+option (USE_SYSTEM_FDK_AAC "Use system provided fdk-aac" ON)
 option (BUILD_DOC "Build API documentation" OFF)
 option (BUILD_CLI "Build nrsc5 executable" ON)
 
+set (AUDIO_DECODER "faad2" CACHE STRING "AAC audio decoder backend: faad2, fdk-aac, none")
+set_property (CACHE AUDIO_DECODER PROPERTY STRINGS faad2 fdk-aac none)
 set (FAAD2_CMAKE_ARGS "" CACHE STRING "Extra arguments for FAAD2 cmake command")
+set (FDK_AAC_CMAKE_ARGS "" CACHE STRING "Extra arguments for FDK-AAC cmake command")
 set (LIBRARY_DEBUG_LEVEL "5" CACHE STRING "Debug logging level for libnrsc5: 1=debug, 2=info, 3=warn, 4=error, 5=none")
 set (HOST_TRIPLE "${HOST_TRIPLE_DEFAULT}" CACHE STRING "Override default host triple")
 if (HOST_TRIPLE)
@@ -44,10 +47,13 @@ if (NOT LIBTOOLIZE)
     message (FATAL_ERROR "Missing libtoolize. Install libtool package and try again.")
 endif ()
 
-find_program (PATCH patch)
-if (NOT PATCH)
-    message (FATAL_ERROR "Missing patch. Install patch package and try again.")
-endif()
+if (AUDIO_DECODER STREQUAL "faad2")
+    set (AUDIO_DECODER_FAAD2 ON)
+elseif (AUDIO_DECODER STREQUAL "fdk-aac")
+    set (AUDIO_DECODER_FDK_AAC ON)
+elseif (NOT AUDIO_DECODER STREQUAL "none")
+    message (FATAL_ERROR "Invalid AUDIO_DECODER '${AUDIO_DECODER}'. Expected: faad2, fdk-aac, or none.")
+endif ()
 
 if (USE_SYSTEM_FFTW)
     find_library (FFTW3F_LIBRARIES fftw3f)
@@ -73,12 +79,50 @@ if (USE_SYSTEM_LIBUSB)
         set (USE_SYSTEM_LIBUSB OFF)
     endif ()
 endif ()
-if (BUILD_CLI AND USE_SYSTEM_LIBAO)
+if (BUILD_CLI AND NOT AUDIO_DECODER STREQUAL "none" AND USE_SYSTEM_LIBAO)
     find_library (AO_LIBRARIES ao)
     pkg_search_module(AO ao)
     if (NOT AO_LIBRARIES)
         message (WARNING "libao not found. Building from source.")
         set (USE_SYSTEM_LIBAO OFF)
+    endif ()
+endif ()
+if (AUDIO_DECODER_FAAD2 AND USE_SYSTEM_FAAD2)
+    pkg_search_module (PC_FAAD2 QUIET faad2)
+    find_path (FAAD2_INCLUDE_DIRS neaacdec.h
+        HINTS ${PC_FAAD2_INCLUDEDIR} ${PC_FAAD2_INCLUDE_DIRS})
+    if (USE_STATIC)
+        set (FAAD2_LIB_NAMES "${CMAKE_STATIC_LIBRARY_PREFIX}faad${CMAKE_STATIC_LIBRARY_SUFFIX}")
+    else ()
+        set (FAAD2_LIB_NAMES faad)
+    endif ()
+    find_library (FAAD2_LIBRARIES NAMES ${FAAD2_LIB_NAMES}
+        HINTS ${PC_FAAD2_LIBDIR} ${PC_FAAD2_LIBRARY_DIRS})
+    if (FAAD2_INCLUDE_DIRS AND FAAD2_LIBRARIES)
+        set (AUDIO_DEC_INCLUDE_DIRS ${FAAD2_INCLUDE_DIRS})
+        set (AUDIO_DEC_LIBRARIES ${FAAD2_LIBRARIES})
+    else ()
+        message (WARNING "libfaad not found. Building from source.")
+        set (USE_SYSTEM_FAAD2 OFF)
+    endif ()
+endif ()
+if (AUDIO_DECODER_FDK_AAC AND USE_SYSTEM_FDK_AAC)
+    pkg_search_module (PC_FDK_AAC QUIET fdk-aac)
+    find_path (FDK_AAC_INCLUDE_DIRS fdk-aac/aacdecoder_lib.h
+        HINTS ${PC_FDK_AAC_INCLUDEDIR} ${PC_FDK_AAC_INCLUDE_DIRS})
+    if (USE_STATIC)
+        set (FDK_AAC_LIB_NAMES "${CMAKE_STATIC_LIBRARY_PREFIX}fdk-aac${CMAKE_STATIC_LIBRARY_SUFFIX}")
+    else ()
+        set (FDK_AAC_LIB_NAMES fdk-aac)
+    endif ()
+    find_library (FDK_AAC_LIBRARIES NAMES ${FDK_AAC_LIB_NAMES}
+        HINTS ${PC_FDK_AAC_LIBDIR} ${PC_FDK_AAC_LIBRARY_DIRS})
+    if (FDK_AAC_INCLUDE_DIRS AND FDK_AAC_LIBRARIES)
+        set (AUDIO_DEC_INCLUDE_DIRS ${FDK_AAC_INCLUDE_DIRS})
+        set (AUDIO_DEC_LIBRARIES ${FDK_AAC_LIBRARIES})
+    else ()
+        message (WARNING "libfdk-aac not found. Building from source.")
+        set (USE_SYSTEM_FDK_AAC OFF)
     endif ()
 endif ()
 
@@ -181,7 +225,7 @@ if (NOT USE_SYSTEM_RTLSDR)
     set (RTL_SDR_BUILTIN rtlsdr)
 endif ()
 
-if (BUILD_CLI AND NOT USE_SYSTEM_LIBAO)
+if (BUILD_CLI AND NOT AUDIO_DECODER STREQUAL "none" AND NOT USE_SYSTEM_LIBAO)
     if (NOT WIN32)
         message (FATAL_ERROR "Built-in libao only supported on Windows.")
     endif ()
@@ -215,68 +259,75 @@ if (BUILD_CLI AND NOT USE_SYSTEM_LIBAO)
     set (AO_BUILTIN libao)
 endif ()
 
-if (USE_FAAD2)
-    # use patched faad if installed
-    if (INSTALLED_FAAD_IS_PATCHED)
-        message(STATUS "Try using patched system-provided FAAD2 library")
-        pkg_search_module(PC_FAAD2 QUIET faad2)
+if (AUDIO_DECODER_FAAD2 AND NOT USE_SYSTEM_FAAD2)
+    set (FAAD2_PREFIX "${CMAKE_BINARY_DIR}/faad2-prefix")
+    ExternalProject_Add (
+        faad2_external
+        TIMEOUT 120
+        GIT_REPOSITORY "https://github.com/knik0/faad2.git"
+        GIT_TAG 2.11.4
+        GIT_SHALLOW TRUE
+        PREFIX ${FAAD2_PREFIX}
 
-        find_path(FAAD2_INCLUDE_DIRS neaacdec.h
-                HINTS ${PC_FAAD2_INCLUDEDIR} ${PC_FAAD2_INCLUDE_DIRS})
-
-        # use the libfaad_hdc.a, not libfaad as specified in pkg-config file
-        find_library(FAAD2_LIBRARIES NAMES faad_hdc
-                HINTS ${PC_FAAD2_LIBDIR} ${PC_FAAD2_LIBRARY_DIRS} )
-
-        if (FAAD2_INCLUDE_DIRS AND FAAD2_LIBRARY)
-            set(FAAD2_FOUND ON)
-        else ()
-            message (WARNING "FAAD2 patched not found. Building from source.")
-        endif()
-    endif()
-
-    if (NOT FAAD2_FOUND)
-        set (FAAD2_PREFIX "${CMAKE_BINARY_DIR}/faad2-prefix")
-        ExternalProject_Add (
-            faad2_external
-            TIMEOUT 120
-            GIT_REPOSITORY "https://github.com/knik0/faad2.git"
-            GIT_TAG 2.11.2
-            PREFIX ${FAAD2_PREFIX}
-
-            UPDATE_COMMAND ""
-            PATCH_COMMAND patch -p1 -Ni "${CMAKE_SOURCE_DIR}/support/faad2-hdc-support.patch" || exit 0
-
-            CMAKE_ARGS
+        UPDATE_COMMAND ""
+        CMAKE_ARGS
             -DBUILD_SHARED_LIBS:BOOL=OFF
+            -DFAAD_BUILD_CLI:BOOL=OFF
+            -DCMAKE_BUILD_TYPE:STRING=Release
+            -DCMAKE_POSITION_INDEPENDENT_CODE:BOOL=ON
             -DCMAKE_INSTALL_PREFIX:STRING=${FAAD2_PREFIX}
+            -DCMAKE_INSTALL_LIBDIR:STRING=lib
             -DCMAKE_C_COMPILER:STRING=${CMAKE_C_COMPILER}
             -DCMAKE_SYSTEM_NAME:STRING=${CMAKE_SYSTEM_NAME}
-            "-DCMAKE_C_FLAGS=${CMAKE_C_FLAGS} -O2 -fPIC"
+            "-DCMAKE_C_FLAGS:STRING=${CMAKE_C_FLAGS}"
             ${FAAD2_CMAKE_ARGS}
-        )
+    )
 
-        add_library (faad2 STATIC IMPORTED)
-        set_property (TARGET faad2 PROPERTY IMPORTED_LOCATION "${FAAD2_PREFIX}/lib/libfaad_hdc.a")
-        add_dependencies (faad2 faad2_external)
+    add_library (faad2 STATIC IMPORTED)
+    set_property (TARGET faad2 PROPERTY IMPORTED_LOCATION "${FAAD2_PREFIX}/lib/libfaad.a")
+    add_dependencies (faad2 faad2_external)
 
-        set (FAAD2_INCLUDE_DIRS "${FAAD2_PREFIX}/include")
-        set (FAAD2_LIBRARIES faad2)
-        set (FAAD2_BUILTIN faad2)
-        set (FAAD2_FOUND ON)
-    endif()
+    set (AUDIO_DEC_INCLUDE_DIRS "${FAAD2_PREFIX}/include")
+    set (AUDIO_DEC_LIBRARIES faad2)
+    set (AUDIO_DEC_BUILTIN faad2)
+elseif (AUDIO_DECODER_FDK_AAC AND NOT USE_SYSTEM_FDK_AAC)
+    enable_language (CXX)
+    set (FDK_AAC_PREFIX "${CMAKE_BINARY_DIR}/fdk-aac-prefix")
+    ExternalProject_Add (
+        fdk_aac_external
+        TIMEOUT 120
+        GIT_REPOSITORY "https://github.com/mstorsjo/fdk-aac.git"
+        GIT_TAG 716f4394641d53f0d79c9ddac3fa93b03a49f278 # v2.0.3
+        PREFIX ${FDK_AAC_PREFIX}
 
-    if (FAAD2_FOUND)
-        add_definitions (-DHAVE_FAAD2)
-    endif()
-else ()
-    # we only use libao with faad2
-    unset (AO_INCLUDE_DIRS)
-    unset (AO_LIBRARIES)
-    unset (AO_BUILTIN)
-endif()
+        UPDATE_COMMAND ""
+        CMAKE_ARGS
+            -DBUILD_SHARED_LIBS:BOOL=OFF
+            -DBUILD_PROGRAMS:BOOL=OFF
+            -DFDK_AAC_INSTALL_CMAKE_CONFIG_MODULE:BOOL=OFF
+            -DFDK_AAC_INSTALL_PKGCONFIG_MODULE:BOOL=OFF
+            -DCMAKE_BUILD_TYPE:STRING=Release
+            -DCMAKE_POSITION_INDEPENDENT_CODE:BOOL=ON
+            -DCMAKE_INSTALL_PREFIX:STRING=${FDK_AAC_PREFIX}
+            -DCMAKE_INSTALL_LIBDIR:STRING=lib
+            -DCMAKE_C_COMPILER:STRING=${CMAKE_C_COMPILER}
+            -DCMAKE_CXX_COMPILER:STRING=${CMAKE_CXX_COMPILER}
+            -DCMAKE_SYSTEM_NAME:STRING=${CMAKE_SYSTEM_NAME}
+            "-DCMAKE_C_FLAGS:STRING=${CMAKE_C_FLAGS}"
+            "-DCMAKE_CXX_FLAGS:STRING=${CMAKE_CXX_FLAGS}"
+            ${FDK_AAC_CMAKE_ARGS}
+    )
 
-set (BUILTIN_LIBRARIES ${FFTW3F_BUILTIN} ${RTL_SDR_BUILTIN} ${FAAD2_BUILTIN} ${AO_BUILTIN})
+    add_library (fdk_aac STATIC IMPORTED)
+    set_property (TARGET fdk_aac PROPERTY IMPORTED_LOCATION "${FDK_AAC_PREFIX}/lib/libfdk-aac.a")
+    add_dependencies (fdk_aac fdk_aac_external)
+
+    set (AUDIO_DEC_INCLUDE_DIRS "${FDK_AAC_PREFIX}/include")
+    set (AUDIO_DEC_LIBRARIES fdk_aac)
+    set (AUDIO_DEC_BUILTIN fdk_aac)
+endif ()
+
+set (BUILTIN_LIBRARIES ${FFTW3F_BUILTIN} ${RTL_SDR_BUILTIN} ${AUDIO_DEC_BUILTIN} ${AO_BUILTIN})
 
 if(EXISTS "${CMAKE_SOURCE_DIR}/.git")
   execute_process(

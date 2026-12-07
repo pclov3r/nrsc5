@@ -4,7 +4,7 @@ This program receives NRSC-5 digital radio stations using an RTL-SDR dongle, or 
 
 ## Building on Ubuntu, Debian or Raspbian
 
-    sudo apt install git build-essential cmake autoconf libtool libao-dev libfftw3-dev librtlsdr-dev
+    sudo apt install git build-essential cmake autoconf libtool libao-dev libfftw3-dev librtlsdr-dev libfaad-dev
     git clone https://github.com/theori-io/nrsc5.git
     cd nrsc5
     mkdir build
@@ -18,7 +18,9 @@ Available build options:
 
     -DUSE_NEON=ON            Use NEON instructions. [ARM, default=OFF]
     -DUSE_SSE=ON             Use SSSE3 instructions. [x86, default=OFF]
-    -DUSE_FAAD2=ON           AAC decoding with FAAD2. [default=ON]
+    -DAUDIO_DECODER=faad2    AAC audio decoder: faad2, fdk-aac, or none. [default=faad2]
+    -DUSE_SYSTEM_FAAD2=OFF   Build FAAD2 from source instead of using system library.
+    -DUSE_SYSTEM_FDK_AAC=OFF Build FDK-AAC from source instead of using system library.
     -DLIBRARY_DEBUG_LEVEL=1  Debug logging level for libnrsc5. [default=5]
     -DBUILD_DOC=ON           Generate html API documentation [default=OFF]
 
@@ -30,14 +32,14 @@ You can test the program using the included sample capture:
 
 Follow the Ubuntu instructions above, but replace the first command with the following:
 
-    sudo dnf install git make patch cmake autoconf libtool libao-devel fftw-devel rtl-sdr-devel libusb1-devel
+    sudo dnf install git make cmake autoconf libtool libao-devel fftw-devel rtl-sdr-devel libusb1-devel faad2-devel
 
 ## Building on openSUSE
 
 Follow the Ubuntu instructions above, but replace the first command with the following:
 
     zypper install -t pattern devel_C_C++
-    zypper install git cmake libao-devel fftw3-devel rtl-sdr-devel libusb-1_0-devel
+    zypper install git cmake libao-devel fftw3-devel rtl-sdr-devel libusb-1_0-devel faad2-devel
 
 ## Building on macOS using [Homebrew](https://brew.sh)
 

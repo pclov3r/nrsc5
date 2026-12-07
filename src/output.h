@@ -5,8 +5,10 @@
 
 #include <nrsc5.h>
 
-#ifdef HAVE_FAAD2
-#include <neaacdec.h>
+#ifdef HAVE_AUDIO_DECODER
+#include "aac_dec.h"
+#include "drm_ps.h"
+#include "hdc.h"
 #endif
 
 #define AUDIO_FRAME_BYTES 8192
@@ -120,8 +122,11 @@ typedef struct
 {
     nrsc5_t *radio;
     elastic_buffer_t elastic[MAX_PROGRAMS][MAX_STREAMS];
-#ifdef HAVE_FAAD2
-    NeAACDecHandle aacdec[MAX_PROGRAMS];
+#ifdef HAVE_AUDIO_DECODER
+    aac_dec_t *aacdec[MAX_PROGRAMS];
+    drm_ps_t *drm_ps[MAX_PROGRAMS];
+    hdc_t hdc[MAX_PROGRAMS];
+    int16_t pcm[NRSC5_AUDIO_FRAME_SAMPLES * 2];
     int16_t silence[NRSC5_AUDIO_FRAME_SAMPLES * 2];
 #endif
     uint8_t *sig_bytes;
