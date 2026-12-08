@@ -599,6 +599,9 @@ static void reset_fine_sync(sync_t *st)
     st->tau_acc = 0;
     st->tau_rate = 0;
     st->llr_snr_iir = 0;
+    st->llr_frame_sum = 0;
+    st->llr_frame_cnt = 0;
+    st->llr_frame_have = 0;
     st->last_sync_coh = 0;
     st->bad_sync_blocks = 0;
     st->bad_p1_frames = 0;
@@ -1278,10 +1281,27 @@ static void demod_buffered_block_fm(sync_t *st, const float complex h_curr[MAX_R
         st->error_ub = 0;
     }
 
-    // Scale the LLRs by the running mean SNR so they use the int8 range well.
+    // Scale the LLRs by the mean SNR so they use the int8 range well. P1 is
+    // decoded from the 16 blocks of a frame together, so the scale is held for
+    // the whole frame (set from the previous frame's mean SNR): a scale that
+    // changed within the frame would weight its blocks wrongly against each
+    // other. The running mean stands in until a full frame has been seen.
     float snr = (stats.snr_cnt > 0) ? stats.snr_sum / (float)stats.snr_cnt : 1.0f;
     st->llr_snr_iir = (st->llr_snr_iir > 0) ? 0.93f * st->llr_snr_iir + 0.07f * snr : snr;
-    float scale = clampf(32.0f / fmaxf(st->llr_snr_iir, 0.25f), 0.05f, 32.0f);
+    if (st->prev_bc == 0)
+    {
+        if (st->llr_frame_cnt > 0)
+        {
+            st->llr_frame_snr = st->llr_frame_sum / (float)st->llr_frame_cnt;
+            st->llr_frame_have = 1;
+        }
+        st->llr_frame_sum = 0;
+        st->llr_frame_cnt = 0;
+    }
+    st->llr_frame_sum += snr;
+    st->llr_frame_cnt++;
+    float basis = st->llr_frame_have ? st->llr_frame_snr : st->llr_snr_iir;
+    float scale = clampf(32.0f / fmaxf(basis, 0.25f), 0.05f, 32.0f);
 
     int8_t buffer_pm[PM_BLOCK_SIZE];
     int8_t buffer_px1[P3_FRAME_LEN_MP3_MP11];

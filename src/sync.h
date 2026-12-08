@@ -77,6 +77,11 @@ typedef struct
     float tau_rate;
 
     float llr_snr_iir;
+    // LLR scale basis held for one P1 interleaver frame (16 blocks)
+    float llr_frame_snr;
+    float llr_frame_sum;
+    int llr_frame_cnt;
+    int llr_frame_have;
     float last_sync_coh;
     int bad_sync_blocks;
     int bad_p1_frames;
