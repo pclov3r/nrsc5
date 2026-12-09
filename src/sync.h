@@ -89,6 +89,8 @@ typedef struct
     int timing_check;
     int psmi_confirm_cnt;
     int psmi_candidate;
+    unsigned int ctrl_candidate[5];
+    int ctrl_confirm_cnt;
 
     int mer_cnt;
     float signal_lb;

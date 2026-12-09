@@ -609,6 +609,7 @@ static void reset_fine_sync(sync_t *st)
     st->timing_check = 0;
     st->psmi_confirm_cnt = 0;
     st->psmi_candidate = -1;
+    st->ctrl_confirm_cnt = 0;
 }
 
 // A collapsed MER (below about 5 dB) can mean that the symbol timing jumped,
@@ -1514,7 +1515,24 @@ static void sync_process_fm(sync_t *st)
 
             if (ctrl.sync_coh > COH_CTRL)
             {
-                memcpy(st->ref_ctrl, ctrl.ctrl, sizeof(st->ref_ctrl));
+                // Accept new control bits only after 3 consistent blocks. A
+                // bit decided wrong in a fade would invert part of every
+                // stripped reference tone, and with it the channel estimate.
+                if (memcmp(ctrl.ctrl, st->ref_ctrl, sizeof(st->ref_ctrl)) == 0)
+                {
+                    st->ctrl_confirm_cnt = 0;
+                }
+                else if (st->ctrl_confirm_cnt == 0
+                         || memcmp(ctrl.ctrl, st->ctrl_candidate, sizeof(st->ctrl_candidate)) != 0)
+                {
+                    memcpy(st->ctrl_candidate, ctrl.ctrl, sizeof(st->ctrl_candidate));
+                    st->ctrl_confirm_cnt = 1;
+                }
+                else if (++st->ctrl_confirm_cnt >= 3)
+                {
+                    memcpy(st->ref_ctrl, ctrl.ctrl, sizeof(st->ref_ctrl));
+                    st->ctrl_confirm_cnt = 0;
+                }
 
                 // Accept a new PSMI only after 3 consistent blocks.
                 if (ctrl.psmi == st->psmi)
