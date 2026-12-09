@@ -610,6 +610,7 @@ static void reset_fine_sync(sync_t *st)
     st->psmi_confirm_cnt = 0;
     st->psmi_candidate = -1;
     st->ctrl_confirm_cnt = 0;
+    st->wrong_bc_offset = -1;
 }
 
 // A collapsed MER (below about 5 dB) can mean that the symbol timing jumped,
@@ -1508,10 +1509,22 @@ static void sync_process_fm(sync_t *st)
         decode_control_fm(st, &ctrl);
         st->last_sync_coh = ctrl.sync_coh;
         int wrong_bc = (ctrl.sync_coh > COH_WRONG_BC && ctrl.bc != st->bc);
+        int bc_weight = 1;
+
+        // A block count misread in a fade is off by a random amount, while a
+        // real slip is off by the same amount on every block: count a wrong
+        // block count as 4 bad blocks only when it repeats the last offset.
+        if (wrong_bc)
+        {
+            int offset = (int)((ctrl.bc + 16 - st->bc) % 16);
+            bc_weight = (offset == st->wrong_bc_offset) ? 4 : 1;
+            st->wrong_bc_offset = offset;
+        }
 
         if (ctrl.sync_coh > COH_GOOD && ctrl.bc == st->bc)
         {
             st->bad_sync_blocks = 0;
+            st->wrong_bc_offset = -1;
 
             if (ctrl.sync_coh > COH_CTRL)
             {
@@ -1553,8 +1566,7 @@ static void sync_process_fm(sync_t *st)
         }
         else if (ctrl.sync_coh < COH_LOST || wrong_bc)
         {
-            // A clear pattern with the wrong block count is worse than a weak one.
-            st->bad_sync_blocks += wrong_bc ? 4 : 1;
+            st->bad_sync_blocks += wrong_bc ? bc_weight : 1;
             if (st->bad_sync_blocks >= MAX_BAD_SYNC_BLOCKS)
             {
                 input_set_sync_state(st->input, SYNC_STATE_NONE);

@@ -91,6 +91,7 @@ typedef struct
     int psmi_candidate;
     unsigned int ctrl_candidate[5];
     int ctrl_confirm_cnt;
+    int wrong_bc_offset;
 
     int mer_cnt;
     float signal_lb;
