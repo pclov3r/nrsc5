@@ -12,6 +12,7 @@
 #define CFO_SEARCH_LEN (2 * CFO_SEARCH_HALF + 1)
 #define COARSE_SB_BINS (PM_PARTITIONS * PARTITION_WIDTH_FM + 2 * CFO_SEARCH_HALF + 1)
 #define REF_FIR_HALF 5
+#define REF_FREQ_KERNELS 4
 
 typedef struct
 {
@@ -24,6 +25,8 @@ typedef struct
     float complex h_raw_mid[MAX_REFS][BLKSZ];         // its stripped reference tones
     float complex h_raw_tail[MAX_REFS][REF_FIR_HALF]; // end of the block before it
     float ref_noise_var[MAX_REFS];
+    // Leave-one-out error of each frequency kernel per sideband, averaged over blocks
+    float freq_loo[2][REF_FREQ_KERNELS];
 
     // Coarse CFO search scratch, per sideband: differential products over two
     // blocks, and the pattern/RSID scores of every (CFO, block offset) candidate.

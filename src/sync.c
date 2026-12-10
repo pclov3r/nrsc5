@@ -594,6 +594,7 @@ static void detect_cfo_fm(sync_t *st)
 static void reset_fine_sync(sync_t *st)
 {
     memset(st->ref_noise_var, 0, sizeof(st->ref_noise_var));
+    memset(st->freq_loo, 0, sizeof(st->freq_loo));
     st->has_prev_block = 0;
     st->has_prev_tail = 0;
     st->tau_acc = 0;
@@ -1012,16 +1013,107 @@ static void partition_noise_fm(const sync_t *st, const ref_est_t *refs, int side
     }
 }
 
-// Channel estimate of every bin of one sideband (into eq.h): linear
-// interpolation between the smoothed reference tones, done after removing the
-// overall phase slope across the band so that it stays accurate. The noise
-// variance of the references is interpolated the same way (into eq.ref_s2).
+// Widths (in reference tone spacings) of the Gaussian kernels for smoothing
+// the reference tones across frequency. Width 0 is linear interpolation
+// between the two neighbouring tones.
+static const float ref_freq_sigma[REF_FREQ_KERNELS] = { 0.0f, 1.0f, 2.0f, 4.0f };
+
+// Weights w[0..num-1] that estimate the channel at position x (in tone
+// spacings) from reference tones 0..num-1: a local linear fit under a Gaussian
+// kernel of width sigma, with each tone also weighted by its inverse noise
+// variance. Tone skip is left out (-1 for none).
+static void freq_kernel_weights(float x, int num, float sigma, const float *inv_s2, int skip, float *w)
+{
+    memset(w, 0, sizeof(float) * (size_t)num);
+
+    if (sigma == 0)
+    {
+        int lo = (int)floorf(x);
+        if (lo == skip)
+            lo--;
+        int hi = (lo + 1 == skip) ? lo + 2 : lo + 1;
+        float u = (x - (float)lo) / (float)(hi - lo);
+
+        w[lo] = 1.0f - u;
+        w[hi] = u;
+        return;
+    }
+
+    float s0 = 0, s1 = 0, s2 = 0;
+    for (int q = 0; q < num; q++)
+    {
+        float d = (float)q - x;
+        if (q == skip || fabsf(d) > 3.0f * sigma)
+            continue;
+        w[q] = expf(-0.5f * d * d / (sigma * sigma)) * inv_s2[q];
+        s0 += w[q];
+        s1 += w[q] * d;
+        s2 += w[q] * d * d;
+    }
+
+    float det = s0 * s2 - s1 * s1;
+    for (int q = 0; q < num; q++)
+        w[q] *= (s2 - ((float)q - x) * s1) / det;
+}
+
+// Pick the frequency kernel for one sideband. Wide smoothing is only right
+// while the channel is flat across several tones, so each kernel is scored by
+// how well it predicts every inner tone from the others (leave-one-out), with
+// the scores averaged over blocks so that the choice follows the delay spread
+// rather than the noise of one block.
+static int choose_freq_kernel_fm(sync_t *st, int side, const float complex g[][BLKSZ], int num,
+                                 const float *inv_s2, const uint8_t *ok)
+{
+    int best = 0;
+
+    for (int c = 0; c < REF_FREQ_KERNELS; c++)
+    {
+        float err = 0;
+        int cnt = 0;
+
+        for (int p = 1; p < num - 1; p++)
+        {
+            float w[MAX_REFS_PER_BAND];
+            freq_kernel_weights((float)p, num, ref_freq_sigma[c], inv_s2, p, w);
+
+            for (int n = 0; n < BLKSZ; n++)
+            {
+                if (!ok[n])
+                    continue;
+
+                float complex pred = 0;
+                for (int q = 0; q < num; q++)
+                    pred += w[q] * g[q][n];
+                err += normf(g[p][n] - pred) * inv_s2[p];
+                cnt++;
+            }
+        }
+
+        if (cnt > 0)
+        {
+            float *avg = &st->freq_loo[side][c];
+            err /= (float)cnt;
+            *avg = (*avg > 0) ? 0.8f * *avg + 0.2f * err : err;
+        }
+        if (st->freq_loo[side][c] < st->freq_loo[side][best])
+            best = c;
+    }
+
+    return best;
+}
+
+// Channel estimate of every bin of one sideband (into eq.h): the smoothed
+// reference tones, interpolated across frequency with the kernel picked by
+// choose_freq_kernel_fm, after removing the overall phase slope across the
+// band so that the interpolation stays accurate. The noise variance of the
+// references is interpolated linearly (into eq.ref_s2).
 static void interp_pilots_fm(sync_t *st, const ref_est_t *refs, int side)
 {
     int ppb = refs->num_per_band - 1;
     int num_bins = ppb * PARTITION_WIDTH_FM + 1;
     float complex z_slope = 0;
     float complex g[MAX_REFS_PER_BAND][BLKSZ];
+    float inv_s2[MAX_REFS_PER_BAND];
 
     for (int p = 0; p < ppb; p++)
     {
@@ -1043,9 +1135,14 @@ static void interp_pilots_fm(sync_t *st, const ref_est_t *refs, int side)
     for (int p = 0; p <= ppb; p++)
     {
         float complex derot = conjf(st->eq.rot[p * PARTITION_WIDTH_FM]);
+        float s2 = st->ref_noise_var[sb_ref(side, ppb, p)];
+
+        inv_s2[p] = (s2 > 0) ? 1.0f / s2 : 1.0f;
         for (int n = 0; n < BLKSZ; n++)
             g[p][n] = refs->h[sb_ref(side, ppb, p)][n] * derot;
     }
+
+    float sigma = ref_freq_sigma[choose_freq_kernel_fm(st, side, g, ppb + 1, inv_s2, refs->ok)];
 
     for (int p = 0; p < ppb; p++)
     {
@@ -1056,10 +1153,18 @@ static void interp_pilots_fm(sync_t *st, const ref_est_t *refs, int side)
         {
             int idx = p * PARTITION_WIDTH_FM + k;
             float u = (float)k / (float)PARTITION_WIDTH_FM;
+            float w[MAX_REFS_PER_BAND];
 
             st->eq.ref_s2[idx] = (1.0f - u) * s2_0 + u * s2_1;
+            freq_kernel_weights((float)p + u, ppb + 1, sigma, inv_s2, -1, w);
+
             for (int n = 0; n < BLKSZ; n++)
-                st->eq.h[idx][n] = ((1.0f - u) * g[p][n] + u * g[p + 1][n]) * st->eq.rot[idx];
+            {
+                float complex acc = 0;
+                for (int q = 0; q <= ppb; q++)
+                    acc += w[q] * g[q][n];
+                st->eq.h[idx][n] = acc * st->eq.rot[idx];
+            }
         }
     }
 }
